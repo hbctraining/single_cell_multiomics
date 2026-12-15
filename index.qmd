@@ -78,7 +78,32 @@ install.packages("tidyverse")
 install.packages("Seurat")
 install.packages("harmony")
 install.packages("ggpointdensity")
+
+# Day 2: ATAC packages
+install.packages("BiocManager")
+install.packages("Signac")
+install.packages("patchwork")
+install.packages("qs")
+BiocManager::install("GenomeInfoDb")
+BiocManager::install("GenomicRanges")
+BiocManager::install("AnnotationHub")
+BiocManager::install("ensembldb")
+BiocManager::install("biovizBase")
+BiocManager::install("BSgenome.Hsapiens.UCSC.hg38")
+BiocManager::install("JASPAR2020")
+BiocManager::install("TFBSTools")
+BiocManager::install("motifmatchr")
+BiocManager::install("SummarizedExperiment")
+BiocManager::install("BiocParallel")
+BiocManager::install("chromVAR")
 ```
+
+::: callout-note
+# Notes for the Day 2 packages
+
+- When `BiocManager::install()` asks whether to update old packages, type **"a"** and hit Enter, as described above.
+- `BSgenome.Hsapiens.UCSC.hg38` contains the entire human genome sequence, so it is a **large download** (about 1 GB) and can take several minutes. Please install it ahead of time on a good internet connection.
+:::
 
 **(2)** Finally, please check that all the packages were installed successfully by **loading them one at a time** using the `library()` function.
 
@@ -89,6 +114,23 @@ library(tidyverse)
 library(Seurat)
 library(harmony)
 library(ggpointdensity)
+
+# Day 2: ATAC packages
+library(Signac)
+library(patchwork)
+library(qs)
+library(GenomeInfoDb)
+library(GenomicRanges)
+library(AnnotationHub)
+library(ensembldb)
+library(biovizBase)
+library(BSgenome.Hsapiens.UCSC.hg38)
+library(JASPAR2020)
+library(TFBSTools)
+library(motifmatchr)
+library(SummarizedExperiment)
+library(BiocParallel)
+library(chromVAR)
 ```
 
 ### Citation
