@@ -686,10 +686,7 @@ FeaturePlot(cd4,
             order = TRUE)
 ```
 
-```{r}
-VlnPlot(cd4, features = motif_ids["BACH2"], assay = "chromvar")
-```
-
+Based upon the UMAP, we can start to see that sub-population of BACH2 CD4+ T cells that was mentioned in the publication.
 
 ## Key takeaways
 
