@@ -691,6 +691,16 @@ ggplot(df_cd4) +
 
 We do an extra step here by coloring each cell by its "density", which is a measure of how many other cells are located nearby. This makes it easy to see where most of the cells are on the plot, even when points overlap. The brightest region of the plot is the band of cells at `x = 0`, or where there is 0 RNA expression of _CD4_. At the same time, those cells have a wide range of protein expression (non-zero), which is another confirmation of the **dropout** that is commonly seen with RNA.
 
+## Save the Seurat object
+
+Before moving on, we will save our Seurat object with the normalized ADT data, clusters, and cell type annotations so that we can use it in later lessons.
+
+```{r}
+#| label: save_seurat
+#| eval: false
+# Save Seurat object
+saveRDS(seurat_demux, "data/processed_seurat_objects/01_seurat_protein.RDS")
+```
 
 ## Key takeaways
 
@@ -698,6 +708,6 @@ RNA expression is crucial component when it comes to identifying cell types due 
 
 ***
 
-<!-- [Next Lesson >>](tmp.qmd) -->
+[Next Lesson >>](05_scATAC_qc.qmd)
 
 [Back to Schedule](../schedule/schedule.qmd)

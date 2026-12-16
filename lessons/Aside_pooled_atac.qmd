@@ -1,0 +1,175 @@
+---
+title: "Generating Pooled ATAC Object"
+description: |
+  Shows how the ATAC data for the full DOGMA-seq gut dataset was processed after the libraries were merged. Filters cells on the ATAC quality control metrics, re-calls peaks on the pooled fragments with MACS3 so that every library shares one peak set, and re-counts each cell on the new peaks to create the MACS3_peaks assay.
+author:
+  - Noor Sohail
+date: "2026-12-16"
+categories: 
+  - Data processing
+  - Signac
+  - ATAC
+  - Peak calling
+keywords:
+  - scATAC-seq quality control
+  - filter cells TSS enrichment nucleosome signal
+  - Signac CallPeaks MACS3
+  - unified peak set across samples
+  - ENCODE blacklist regions
+  - Signac FeatureMatrix
+  - CreateChromatinAssay
+  - DOGMA-seq ATAC processing
+license: "CC-BY-4.0"
+editor_options: 
+  markdown: 
+    wrap: 72
+---
+
+```{r}
+#| label: load_libraries_data
+#| echo: false
+# Load libraries and data
+```
+
+Approximate time: XX minutes
+
+## Learning objectives 
+
+In this lesson, we will:
+
+- Filter the pooled dataset on the ATAC quality control metrics and summarize how many cells each library loses
+- Re-call peaks on the pooled fragments with Signac's `CallPeaks()` and remove blacklist regions
+- Re-count every cell on the new peak set with `FeatureMatrix()` and `CreateChromatinAssay()`
+
+## Overview of lesson
+
+In this lesson, we go through the steps that were used to process the ATAC data of the full dataset after all of the libraries were merged into a single Seurat object. We first removed low quality cells using the same ATAC quality control metrics that we explored in the previous lesson, but applied to every library at once. We then re-called the peaks on all of the libraries together, so that every cell is counted against the same set of peaks. The result is the `MACS3_peaks` assay that we use for the rest of the workshop.
+
+## Filter cells on ATAC quality control
+
+We start from the merged Seurat object, which already has the ATAC quality control metrics calculated for every cell with `ATACqc()`, just as we did for a single sample. The thresholds are the same ones that we used in the last lesson:
+
+| Metric | Threshold |
+|--------|-----------|
+| `nCount_ATAC` | between 350 and 20,000 |
+| `total_fragments` | greater than 200 |
+| `TSS_enrichment` | greater than 2 |
+| `Nucleosome_signal` | less than 1 |
+
+First, we flag the cells that pass every threshold. Some cells have missing values for a metric (for example, a cell with no nucleosome-free fragments has no nucleosome signal). Those values are `NA`, so we use `replace_na()` to count them as failing.
+
+```{r}
+#| label: setup_atac_qc
+#| eval: false
+### Load libraries
+library(tidyverse)
+library(Seurat)
+library(Signac)
+library(qs)
+
+### Filter cells on ATAC QC
+pass_atac_qc <- with(seurat@meta.data,
+  total_fragments   >  200   &
+  Nucleosome_signal <  1     &
+  TSS_enrichment    >  2     &
+  nCount_ATAC       >  350   &
+  nCount_ATAC       <  20000)
+# Missing values (e.g. no nucleosome-free fragments) count as failing
+seurat$pass_atac_qc <- replace_na(pass_atac_qc, FALSE)
+```
+
+Before removing anything, it is a good idea to check how many cells each library loses and which metric is responsible. We count the cells that fail each threshold per library (a cell can fail more than one) and save the table.
+
+```{r}
+#| label: qc_summary
+#| eval: false
+df_qc_summary <- seurat@meta.data %>%
+  group_by(orig.ident) %>%
+  summarise(
+    cells_before        = n(),
+    fail_fragments      = sum(total_fragments <= 200, na.rm = TRUE),
+    fail_nucleosome     = sum(Nucleosome_signal >= 1, na.rm = TRUE),
+    fail_tss            = sum(TSS_enrichment <= 2, na.rm = TRUE),
+    fail_atac_umi       = sum(nCount_ATAC <= 350 |
+                                nCount_ATAC >= 20000, na.rm = TRUE),
+    cells_after         = sum(pass_atac_qc),
+    pct_kept            = round(100 * cells_after / cells_before, 1))
+print(df_qc_summary, n = Inf)
+write.csv(df_qc_summary, "atac_qc_summary.csv", row.names = FALSE)
+```
+
+Lastly, we keep only the cells that passed.
+
+```{r}
+#| label: filter_atac_qc
+#| eval: false
+seurat <- subset(seurat, subset = pass_atac_qc)
+seurat
+```
+
+## Peak calling
+
+Cell Ranger ARC calls peaks for each library separately, which causes slight differences in the peak coordinates between libraries and an artificial batch effect. To avoid this, we call peaks again with MACS3 on the fragments of all libraries pooled together using `CallPeaks()`. As MACS3 is a command line tool, we point `macs2.path` to where it is installed on our computer.
+
+```{r}
+#| label: call_peaks_macs3
+#| eval: false
+DefaultAssay(seurat) <- "ATAC"
+
+# Call peaks on the fragments of all libraries pooled together
+peaks_macs3 <- CallPeaks(seurat,
+                         assay = "ATAC",
+                         macs2.path = "/path/to/macs3")
+```
+
+Next, we remove peaks on non-standard chromosomes and any peaks that fall in the ENCODE blacklist regions with `subsetByOverlaps()`. Peak calling takes a long time to run, so we save the peaks in case we need them again.
+
+```{r}
+#| label: filter_peaks
+#| eval: false
+# Remove non-standard chromosomes and peaks that overlap blacklist regions
+peaks_macs3 <- keepStandardChromosomes(peaks_macs3, pruning.mode = "coarse")
+peaks_macs3 <- subsetByOverlaps(peaks_macs3,
+                                blacklist_hg38_unified,
+                                invert = TRUE)
+
+qsave(peaks_macs3, "macs3_peaks.qs")
+```
+
+## Count fragments on the new peaks
+
+With the new set of peaks, we need to count how many fragments of each cell fall in every peak. We use the Signac function `FeatureMatrix()` with the fragment files that are attached to the `ATAC` assay. We then store the counts in a new `ChromatinAssay` called `MACS3_peaks`, using the same fragments and gene annotation as the original `ATAC` assay.
+
+```{r}
+#| label: feature_matrix
+#| eval: false
+# Count the fragments of every cell in each of the new peaks
+counts_peaks <- FeatureMatrix(
+  fragments = Fragments(seurat[["ATAC"]]),
+  features = peaks_macs3,
+  cells = colnames(seurat))
+
+# Create a new assay with the new peaks
+seurat[["MACS3_peaks"]] <- CreateChromatinAssay(
+  counts = counts_peaks,
+  fragments = Fragments(seurat[["ATAC"]]),
+  annotation = Annotation(seurat[["ATAC"]]))
+
+DefaultAssay(seurat) <- "MACS3_peaks"
+seurat
+```
+
+Counting the fragments of every cell takes a while, so lastly we save the Seurat object with the new assay.
+
+```{r}
+#| label: save_seurat
+#| eval: false
+### Save
+saveRDS(seurat, "seurat_atac_qc.RDS")
+```
+
+***
+
+[Back to Lesson >>](05_scATAC_qc.qmd)
+
+[Back to Schedule](../schedule/schedule.qmd)

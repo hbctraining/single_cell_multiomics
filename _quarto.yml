@@ -41,6 +41,12 @@ website:
           - lessons/03_demultiplexing.qmd
           - lessons/04_protein.qmd
 
+      - section: "Day 2: ATAC-seq"
+        contents:
+          - lessons/05_scATAC_qc.qmd
+          - lessons/06_scATAC_cluster_wnn.qmd
+          - lessons/07_differential_accesibility_motifs.qmd
+
 
 format:
   html:

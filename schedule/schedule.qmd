@@ -17,6 +17,15 @@ toc: false
 
 ## Day 2: ATAC-seq
 
+| Time |  Topic  | Instructor |
+|:-----------:|:----------:|:--------:|
+| 9:30 - 9:40 | [Workshop Dataset](../lessons/02_dataset.qmd) | Noor |
+| 9:40 - 10:50 | [scATAC-seq Quality Control](../lessons/05_scATAC_qc.qmd) | Noor |
+| 10:50 - 10:55 | Break | |
+| 10:55 - 11:35 | [scATAC-seq Processing and WNN](../lessons/06_scATAC_cluster_wnn.qmd) | Noor |
+| 11:35 - 11:40 | Break | |
+| 11:40 - 12:30 | [Differential Accessibility and Motif Analysis](../lessons/07_differential_accesibility_motifs.qmd) | Noor |
+
 ## Day 3: Joint Analyses
 
 
