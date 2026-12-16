@@ -1,0 +1,700 @@
+---
+title: "Differential Accessibility and Motif Analysis"
+description: |
+  Identifies peaks in CD4 T cells that are differentially accessible between people living with HIV (PLWH) and HIV-negative donors, using a logistic regression test that accounts for sequencing depth. Links peaks to nearby genes, visualizes accessibility along the genome with coverage plots, and uses transcription factor motif enrichment and chromVAR to find regulators that differ between the two groups.
+author:
+  - Noor Sohail
+date: "2026-12-09"
+categories:
+  - ATAC
+  - Differential accessibility
+  - Motifs
+  - Signac
+keywords:
+  - differentially accessible peaks
+  - coverage plot
+  - JASPAR
+  - transcription factor motifs
+license: "CC-BY-4.0"
+editor_options:
+  markdown:
+    wrap: 72
+---
+
+```{r}
+#| label: load_libraries_data
+#| echo: false
+# Load libraries and data
+library(Seurat)
+library(Signac)
+library(JASPAR2020)
+library(TFBSTools)
+library(BSgenome.Hsapiens.UCSC.hg38)
+
+# Load tidyverse last so that its functions are not masked
+library(tidyverse)
+
+# Set seed
+set.seed(123456789L)
+
+# Load Seurat object with WNN
+seurat <- readRDS("data/processed_seurat_objects/seurat_wnn.RDS")
+```
+
+Approximate time: 55 minutes
+
+## Learning objectives
+
+In this lesson, we will:
+
+- Identify peaks that are differentially accessible between conditions within a cell type
+- Link differentially accessible peaks to the genes that are closest to them
+- Visualize accessibility along the genome with coverage plots
+- Use motif enrichment and chromVAR to identify transcription factors that may differ between conditions
+
+## Overview of lesson
+
+Now that we have clustered and annotated our cells, we can use the ATAC data to ask how the chromatin changes with HIV infection. We will focus on the **CD4 T cells**, as these are the cells that HIV-1 infects, and compare cells from **people living with HIV (PLWH)** to cells from **HIV-negative** donors. First, we will find which peaks are more accessible in one group than the other. Then, we will look at the sequences of those peaks to see which transcription factors are likely to bind them.
+
+## Loading the data
+
+We load the Seurat object that we ended with in the previous lesson, which has the WNN results alongside our cell type annotations.
+
+```{r}
+#| label: load_seurat_wnn
+#| eval: false
+# Load the Seurat object with the WNN results
+seurat <- readRDS("data/processed_seurat_objects/seurat_wnn.RDS")
+seurat
+```
+
+```{r}
+#| label: print_seurat_wnn
+#| echo: false
+seurat
+```
+
+Some of the functions in this lesson, such as `CoveragePlot()`, read directly from the fragments files. The Seurat object stores the location of each fragments file, so we need to point it to where the files are saved on our computer, in the `data/fragments_filtered` folder. 
+
+```{r}
+#| label: update_fragments
+# Point each fragments file to its location on our computer
+frags <- Fragments(seurat[["MACS3_peaks"]])
+
+for (i in seq_along(frags)) {
+  # Name of the fragments file for this library (e.g. PT1.tsv.gz)
+  file_name <- basename(GetFragmentData(frags[[i]], slot = "path"))
+
+  # New fragment object with the local path, keeping the same cells
+  frags[[i]] <- CreateFragmentObject(
+    path = file.path("data", "fragments_filtered", file_name),
+    cells = GetFragmentData(frags[[i]], slot = "cells"),
+    validate.fragments = FALSE,
+    verbose = FALSE)
+}
+
+# Replace the old fragment objects
+Fragments(seurat[["MACS3_peaks"]]) <- NULL
+Fragments(seurat[["MACS3_peaks"]]) <- frags
+```
+
+We subset our object to the CD4 T cells, as these are the only cells we will use in this lesson. Then, we set our default assay to `MACS3_peaks`, the set of peaks shared by all samples that we used in the previous lesson, and set our identities to the HIV status of each cell (`hiv_status`), which is either `PLWH` or `HIV_neg`.
+
+```{r}
+#| label: subset_cd4
+# Subset to CD4 T cells
+cd4 <- subset(seurat, subset = celltype == "CD4 T")
+
+# Set default assay and identities
+DefaultAssay(cd4) <- "MACS3_peaks"
+Idents(cd4) <- "hiv_status"
+
+# Number of cells in each group
+table(cd4$hiv_status)
+```
+
+## Differential accessibility
+
+To find the peaks that are different between two groups of cells, we will compare the CD4 T cells from **PLWH** to the CD4 T cells from **HIV-negative** donors. Any differences we do find may point to how HIV-1 infection, or the antiretroviral therapy (ART) that the PLWH donors are receiving, changes the regulation of these cells.
+
+We use `FindMarkers()`, the same function that we use for RNA, with a few changes for ATAC:
+
+| Parameter | Value | Description |
+|-----------|-------|-------------|
+| `test.use` | `"LR"` | A **logistic regression** test, which lets us include extra variables in the model. The Wilcoxon test that we use for RNA is a poor fit for ATAC because of how sparse and binary the data are. |
+| `latent.vars` | `"nCount_MACS3_peaks"` | ATAC counts depend heavily on sequencing depth, and cells from one group may be sequenced more deeply than the other. Including the depth as a variable ensures that we find real differences and not just depth. |
+| `min.pct` | `0.05` | Only test peaks that are detected in at least 5% of the cells in one of the groups, as it is difficult to say anything about extremely rare peaks. |
+
+::: callout-note
+# Speeding up the test
+
+Logistic regression is slower than the other tests, so we use `max.cells.per.ident = 100` to randomly use at most 500 cells from each group. With more time, we would use all of the cells.
+:::
+
+Which we can now run to evaluate the results:
+
+```{r}
+#| label: find_da_peaks
+#| eval: false
+# Peaks that differ between PLWH and HIV-negative CD4 T cells
+da_peaks <- FindMarkers(
+  cd4,
+  ident.1 = "PLWH",
+  ident.2 = "HIV_neg",
+  test.use = "LR",
+  latent.vars = "nCount_MACS3_peaks",
+  min.pct = 0.05,
+  # max.cells.per.ident = 100,
+  verbose = FALSE)
+
+head(da_peaks) 
+```
+
+```{r}
+#| label: tbl-da_peaks
+#| tbl-cap: Top differentially accessible peaks between PLWH and HIV-negative CD4 T cells.
+#| echo: false
+# Run the test once and save the results, then load them on later renders
+da_peaks_file <- "data/da_peaks_cd4_plwh_vs_hivneg.csv"
+
+if (file.exists(da_peaks_file)) {
+  da_peaks <- read_csv(da_peaks_file, show_col_types = FALSE) %>%
+    column_to_rownames("peak")
+} else {
+  da_peaks <- FindMarkers(
+    cd4,
+    ident.1 = "PLWH",
+    ident.2 = "HIV_neg",
+    test.use = "LR",
+    latent.vars = "nCount_MACS3_peaks",
+    min.pct = 0.05,
+    max.cells.per.ident = 100,
+    verbose = FALSE)
+
+  write_csv(da_peaks %>% rownames_to_column("peak"), da_peaks_file)
+}
+
+head(da_peaks) %>% knitr::kable()
+```
+
+
+
+::: {.callout-note collapse=true}
+# Cells are not replicates
+
+This test treats every cell as an independent sample, but cells from the same donor are not independent. The true replicates in this experiment are the **donors**. In addition, the PLWH and HIV-negative samples were run in separate libraries, so some of the differences may come from technical batch effects. For a formal comparison between conditions, a pseudobulk approach that sums the counts of each donor is more appropriate.
+
+We have materials that discuss how to run a [pseudobulk analysis](https://hbctraining.github.io/Pseudobulk-for-scRNAseq-Quarto/lessons/schedule.html) for scRNA-seq.
+:::
+
+Each row is a peak and `avg_log2FC` is the log2 fold change in accessibility, so positive values mean that the peak is **more accessible in `ident.1` (PLWH)**, and negative values mean that it is more accessible in `ident.2` (HIV-negative). We can see all of the results at once in a volcano plot, where peaks that are not significant (adjusted p-value of 0.05 or above) are shown in gray.
+
+```{r}
+#| label: fig-volcano_da_peaks
+#| fig-cap: Volcano plot of differentially accessible peaks between PLWH and HIV-negative CD4 T cells. Peaks that are not significant are shown in gray.
+# Move the peak names into a column and label each peak by significance
+da_peaks <- da_peaks %>%
+  rownames_to_column("peak") %>%
+  mutate(group = case_when(p_val_adj >= 0.05 ~ "Not significant",
+                           avg_log2FC > 0 ~ "PLWH",
+                           TRUE ~ "HIV-negative"))
+
+# Top 5 most significant peaks in each direction
+top_peaks <- da_peaks %>%
+  dplyr::filter(group != "Not significant") %>%
+  group_by(group) %>%
+  arrange(p_val_adj, desc(abs(avg_log2FC)), .by_group = TRUE) %>%
+  slice_head(n = 5) %>%
+  ungroup()
+
+# Volcano plot of differential peaks
+ggplot(da_peaks, aes(x = avg_log2FC, y = -log10(p_val_adj))) +
+  # Non-significant peaks in gray
+  geom_point(data = subset(da_peaks, group == "Not significant"),
+             color = "grey70", size = 1) +
+  # Significant peaks colored by group
+  geom_point(data = subset(da_peaks, group != "Not significant"),
+             aes(color = group), size = 1) +
+  # Label the top peaks
+  ggrepel::geom_text_repel(data = top_peaks,
+                           aes(label = peak),
+                           size = 3,
+                           max.overlaps = Inf) +
+  theme_bw() +
+  ggtitle("CD4 T cells: PLWH vs HIV-negative")
+```
+
+We then filter to the significant peaks, and count how many we have in each direction:
+
+```{r}
+#| label: filter_da_peaks
+# Significant peaks
+da_peaks <- da_peaks %>%
+  dplyr::filter(p_val_adj < 0.05)
+
+# Number of peaks in each direction
+table(da_peaks$group)
+```
+
+Using the genomic location for the significant peaks is challenging to interpret. So in the next step, we are going to identify which gene is located nearby to each peak.
+
+### Closest genes
+
+A peak is a location in the genome, so by itself it does not tell us much about the biology. It is a lot more helpful to know which gene it is near. As we added the gene annotation to our object, we can use `ClosestFeature()` to find the closest gene to each peak, and how far away it is in base pairs.
+
+```{r}
+#| label: closest_features
+#| eval: false
+# Closest gene to each differential peak
+closest_genes <- ClosestFeature(cd4, regions = da_peaks$peak)
+
+da_peaks <- da_peaks %>%
+  left_join(closest_genes %>%
+  dplyr::select(query_region, gene_name, distance),
+            by = c("peak" = "query_region")) %>%
+  arrange(desc(avg_log2FC))
+
+head(da_peaks)
+```
+
+```{r}
+#| label: closest_features_table
+#| echo: false
+# Closest gene to each differential peak
+closest_genes <- ClosestFeature(cd4, regions = da_peaks$peak)
+
+da_peaks <- da_peaks %>%
+  left_join(closest_genes %>%
+  dplyr::select(query_region, gene_name, distance),
+            by = c("peak" = "query_region")) %>%
+  arrange(desc(avg_log2FC))
+
+head(da_peaks) %>% knitr::kable()
+```
+
+::: callout-warning
+# Closest does not mean regulated
+
+The closest gene is a helpful guess, but regulatory regions like enhancers can act on genes that are far away, skipping over the closest one. This is an important caveat to bear in mind when presenting results with the `closestFeature()`.
+:::
+
+Since the peaks that are more accessible in PLWH are at the top of the table, we can look at which genes they are found near:
+
+```{r}
+#| label: top_plwh_genes
+# Genes near the peaks that are most accessible in PLWH
+da_peaks %>%
+  dplyr::filter(avg_log2FC > 0) %>%
+  distinct(gene_name) %>%
+  head()
+```
+
+## Coverage plots
+
+To look at what a differential peak looks like, we can use a **coverage plot**. It is the same idea as IGV, which allows us to see how reads map to the genome. We will be able to see the accessibility via the peaks identified here. We use `CoveragePlot()`, and set `region` to either a gene name or a peak to zoom in on it. Let's look at one of the genes that is most accessible in PLWH from the `da_peaks` table.
+
+```{r}
+#| label: fig-coverage_top_peak
+#| fig-cap: Coverage plot of the peak that is most accessible in PLWH CD4 T cells compared to HIV-negative CD4 T cells.
+#| fig-width: 10
+#| fig-height: 6
+gene <- "SIGIRR"
+
+# Accessibility around the top PLWH peak
+CoveragePlot(cd4,
+             assay = "MACS3_peaks",
+             region = gene,
+             features = gene,
+             expression.assay = "RNA",
+             idents = c("HIV_neg", "PLWH"),
+             extend.upstream = 5000,
+             extend.downstream = 5000)
+```
+
+Each row of the top panel is a group of cells, and the height of the signal is the accessibility at that location. Below the signal are the gene models, and the peaks that we tested. If we see a region where the PLWH cells have more signal than the HIV-negative cells, we have found a differentially accessible region.
+
+:::{.callout-tip}
+# **Exercise 1**
+1. This dataset was generated to study the transcription factor *BACH2*. Make a coverage plot for the gene *BACH2*. Do you see a difference in accessibility between PLWH and HIV-negative donors?
+
+::: {.callout-note collapse="true"}
+# Answer
+
+```{r}
+#| label: exercise_bach2_coverage
+#| fig-width: 10
+#| fig-height: 6
+gene <- "BACH2"
+
+# Accessibility around BACH2
+CoveragePlot(cd4,
+             assay = "MACS3_peaks",
+             region = gene,
+             features = gene,
+             expression.assay = "RNA",
+             idents = c("HIV_neg", "PLWH"),
+             extend.upstream = 5000,
+             extend.downstream = 5000)
+```
+
+*BACH2* is a large gene with many peaks along its length. Most of the peaks are found in both PLWH and HIV- which is consistent with the paper's finding of the TFs being active in both groups.
+:::
+
+:::
+
+This would be a great change to also run differential expression on the `RNA` assay to see where there is overlap in the differential abundance.
+
+## Motif analysis
+
+::: {#fig-tf .figure}
+![](../img/07_tf.png){width=600}
+
+Transcription factors bind to specific sites in the DNA to turn genes on (activators) or off (repressors).<br>
+_Image source: [Khan Academy](https://www.khanacademy.org/science/biology/gene-regulation/gene-regulation-in-eukaryotes/a/eukaryotic-transcription-factors)_
+:::
+
+Transcription factors (TFs) turn genes on and off by binding to specific DNA sequences in regulatory regions. The sequence a TF prefers is called its **motif**. If a TF is more active in one group of cells, we expect its motif to be found in the peaks that are open in that group. We can use this to infer which TFs are likely to be active, even though we did not measure them directly.
+
+### Adding motifs
+
+We get our motifs from [JASPAR](https://jaspar.elixir.no/), a database of TF binding profiles. We select the vertebrate "CORE" collection, a curated set of non-redundant motifs.
+
+```{r}
+#| label: get_motifs
+# Get motifs from JASPAR
+pfm <- getMatrixSet(
+  x = JASPAR2020,
+  opts = list(collection = "CORE",
+              tax_group = "vertebrates",
+              all_versions = FALSE))
+
+length(pfm)
+```
+
+We then use `AddMotifs()` to scan the sequence of every peak in the human genome for each of these motifs. The result is stored in our `MACS3_peaks` assay as a matrix of which peaks contain which motifs.
+
+```{r}
+#| label: add_motifs
+#| eval: false
+## DO NOT RUN
+# Scan peaks for motifs
+cd4 <- AddMotifs(
+  cd4,
+  genome = BSgenome.Hsapiens.UCSC.hg38,
+  pfm = pfm)
+```
+
+::: callout-note
+# Loading the motifs
+
+Scanning every peak for hundreds of motifs takes a long time to run. To save time, we have already run `AddMotifs()` for you and saved the result as an RDS object in the `data/` folder. We load it in and add it to our `MACS3_peaks` assay with `Motifs()`.
+:::
+
+```{r}
+#| label: create_motifs
+#| echo: false
+# Run AddMotifs() once and save the motif object, so later renders can load it
+motifs_file <- "data/cd4_motifs.RDS"
+
+if (!file.exists(motifs_file)) {
+  cd4_tmp <- AddMotifs(
+    cd4,
+    genome = BSgenome.Hsapiens.UCSC.hg38,
+    pfm = pfm)
+  saveRDS(Motifs(cd4_tmp), motifs_file)
+  rm(cd4_tmp)
+}
+```
+
+```{r}
+#| label: load_motifs
+# Load the motifs and add them to the MACS3_peaks assay
+motifs <- readRDS("data/cd4_motifs.RDS")
+Motifs(cd4) <- motifs
+```
+
+### Motif enrichment
+
+To test if a motif is found more often than expected in a set of peaks, we use `FindMotifs()`. This function picks a set of **background peaks** that are matched to our peaks of interest for these properties. To do this, it needs to know the GC content and accessibility of each peak, which we calculate with `RegionStats()`.
+
+```{r}
+#| label: region_stats
+# GC content and accessibility of each peak
+cd4 <- RegionStats(cd4, genome = BSgenome.Hsapiens.UCSC.hg38)
+```
+
+Now, we test for motifs in the peaks that are more accessible in PLWH. We only use peaks with a log2 fold change greater than 0.5 to focus on the strongest differences.
+
+```{r}
+#| label: motif_enrichment_plwh
+#| eval: false
+# Peaks that are more accessible in PLWH
+peaks_plwh <- da_peaks %>%
+  dplyr::filter(avg_log2FC > 0.5) %>%
+  pull(peak)
+
+length(peaks_plwh)
+
+# Motifs enriched in those peaks
+enriched_plwh <- FindMotifs(
+  cd4,
+  features = peaks_plwh)
+
+head(enriched_plwh)
+```
+
+```{r}
+#| label: motif_enrichment_plwh_table
+#| echo: false
+# Peaks that are more accessible in PLWH
+peaks_plwh <- da_peaks %>%
+  dplyr::filter(avg_log2FC > 0.5) %>%
+  pull(peak)
+
+length(peaks_plwh)
+
+# Motifs enriched in those peaks
+enriched_plwh <- FindMotifs(
+  cd4,
+  features = peaks_plwh)
+
+head(enriched_plwh) %>% knitr::kable()
+```
+
+The table has a row for each motif, with the following columns of interest:
+
+- `motif.name`: name of the transcription factor
+- `observed` and `background`: percentage of peaks in our set and in the background that contain the motif
+- `fold.enrichment`: the ratio of the two percentages
+- `p.adjust`: significance of the enrichment
+
+We can look at the motifs with the strongest enrichment.
+
+```{r}
+#| label: fig-enriched_plwh
+#| fig-cap: Top motifs enriched in peaks that are more accessible in PLWH CD4 T cells.
+#| fig-width: 7
+#| fig-height: 5
+# Top motifs in PLWH peaks
+enriched_plwh %>%
+  slice_head(n = 15) %>%
+  ggplot() +
+  geom_col(aes(x = fold.enrichment,
+               y = reorder(motif.name, fold.enrichment))) +
+  theme_bw() +
+  labs(x = "Fold enrichment", y = NULL) +
+  ggtitle("Motifs in peaks open in PLWH")
+```
+
+We can also look at the sequence logo of the motifs themselves with `MotifPlot()`. This shows the preferred sequence of each TF, where the taller the letter, the more important that base is for the TF to bind.
+
+```{r}
+#| label: fig-motif_logos
+#| fig-cap: Sequence logos of the top enriched motifs in PLWH peaks.
+#| fig-width: 10
+#| fig-height: 5
+# Sequence logos of the top motifs
+MotifPlot(cd4,
+          motifs = rownames(enriched_plwh)[1:6],
+          ncol = 3)
+```
+
+
+## Motif activity with chromVAR
+
+The enrichment analysis shows us which motifs are found amongst the peaks that we identified previously. We can use [chromVAR](https://greenleaflab.github.io/chromVAR/) to identify how active a motif is in each cell. This is done by computing a deviation score of each motif in a cell. Effectively identifying more/less accessible the peak is compared against chance. Similar to before, this chance is modeled by background noise peaks.
+
+A high score for a TF means that its binding sites are unusually open in that cell.
+
+::: {.callout-note collapse="true"}
+# Running chromVAR directly
+
+Older versions of Signac had a wrapper function called `RunChromVAR()`. This was removed in Signac 1.17, so the current standard is to run the chromVAR package directly and store the results as a new assay in our Seurat object, which is what we do here.
+:::
+
+chromVAR can take a long time on a large dataset, so it is helpful that we have already subset our object to the CD4 T cells. First, we load the packages that we need and set chromVAR to run on a single core.
+
+```{r}
+#| label: load_chromvar
+library(chromVAR)
+library(SummarizedExperiment)
+library(BiocParallel)
+
+# Run on a single core
+register(SerialParam())
+```
+
+chromVAR does not work directly with a Seurat object, so we run it in four steps:
+
+1. Build a `SummarizedExperiment` with the peak counts and the location of each peak. We remove peaks that have no fragments in these cells.
+2. `addGCBias()`: record the GC content of each peak.
+3. `getBackgroundPeaks()`: for every peak, pick background peaks with similar GC content and accessibility.
+4. `computeDeviations()`: compare the peaks of each motif to their background peaks in each cell.
+
+```{r}
+#| label: chromvar_run
+#| eval: false
+# 1. Peak counts and locations
+counts_t <- LayerData(cd4, assay = "MACS3_peaks", layer = "counts")
+keep <- Matrix::rowSums(counts_t) > 0
+
+se <- SummarizedExperiment(
+  assays = list(counts = counts_t[keep, ]),
+  rowRanges = granges(cd4[["MACS3_peaks"]])[keep])
+
+# 2. GC content of each peak
+se <- addGCBias(se, genome = BSgenome.Hsapiens.UCSC.hg38)
+
+# 3. Background peaks
+background <- getBackgroundPeaks(se)
+
+# 4. Deviations for each motif
+motif_matrix <- GetMotifData(cd4, assay = "MACS3_peaks", slot = "data")[keep, ]
+deviations <- computeDeviations(
+  se,
+  annotations = motif_matrix,
+  background_peaks = background)
+```
+
+```{r}
+#| label: chromvar_cached
+#| echo: false
+# Run chromVAR once and save the deviations, then load them on later renders
+deviations_file <- "data/cd4_chromvar_deviations.RDS"
+
+if (file.exists(deviations_file)) {
+  deviations <- readRDS(deviations_file)
+} else {
+  # 1. Peak counts and locations
+  counts_t <- LayerData(cd4, assay = "MACS3_peaks", layer = "counts")
+  keep <- Matrix::rowSums(counts_t) > 0
+
+  se <- SummarizedExperiment(
+    assays = list(counts = counts_t[keep, ]),
+    rowRanges = granges(cd4[["MACS3_peaks"]])[keep])
+
+  # 2. GC content of each peak
+  se <- addGCBias(se, genome = BSgenome.Hsapiens.UCSC.hg38)
+
+  # 3. Background peaks
+  background <- getBackgroundPeaks(se)
+
+  # 4. Deviations for each motif
+  motif_matrix <- GetMotifData(cd4, assay = "MACS3_peaks", slot = "data")[keep, ]
+  deviations <- computeDeviations(
+    se,
+    annotations = motif_matrix,
+    background_peaks = background)
+
+  saveRDS(deviations, deviations_file)
+}
+```
+
+
+
+
+The result has a row for each motif and a column for each cell. We take the **z-score** of the deviations (`deviationScores()`), which tells us how many standard deviations a cell is from the expected, and add it to our object as a new assay called `chromvar`.
+
+```{r}
+#| label: chromvar_assay
+# Add the z-scores as a new assay
+chromvar_z <- deviationScores(deviations)
+chromvar_z[is.na(chromvar_z)] <- 0
+
+cd4[["chromvar"]] <- CreateAssayObject(data = chromvar_z)
+cd4
+```
+
+The motifs are stored by their JASPAR ID, so we make a lookup table to go back and forth between the ID and the name of the TF.
+
+```{r}
+#| label: motif_names
+# Motif ID and TF name lookup
+motif_names <- unlist(GetMotifData(cd4, assay = "MACS3_peaks", slot = "motif.names"))
+motif_ids <- setNames(names(motif_names), motif_names)
+
+motif_ids["BACH2"]
+```
+
+Now we can use the same tools as for any other assay. For example, we can find the motifs whose activity is different between PLWH and HIV-negative CD4 T cells with `FindMarkers()`. As these scores are z-scores and not counts, we use the difference in the mean (`avg_diff`) in place of a fold change.
+
+```{r}
+#| label: chromvar_markers
+#| eval: false
+# Motifs with different activity between PLWH and HIV-negative CD4 T cells
+da_motifs <- FindMarkers(
+  cd4,
+  ident.1 = "PLWH",
+  ident.2 = "HIV_neg",
+  assay = "chromvar",
+  mean.fxn = rowMeans,
+  fc.name = "avg_diff",
+  logfc.threshold = 0,
+  verbose = FALSE) %>%
+  rownames_to_column("motif") %>%
+  mutate(tf = motif_names[motif]) %>%
+  arrange(desc(avg_diff))
+
+head(da_motifs, 10)
+```
+
+```{r}
+#| label: chromvar_markers_table
+#| echo: false
+# Motifs with different activity between PLWH and HIV-negative CD4 T cells
+da_motifs <- FindMarkers(
+  cd4,
+  ident.1 = "PLWH",
+  ident.2 = "HIV_neg",
+  assay = "chromvar",
+  mean.fxn = rowMeans,
+  fc.name = "avg_diff",
+  logfc.threshold = 0,
+  verbose = FALSE) %>%
+  rownames_to_column("motif") %>%
+  mutate(tf = motif_names[motif]) %>%
+  arrange(desc(avg_diff))
+
+head(da_motifs, 10) %>% knitr::kable()
+```
+
+Let's look at *BACH2*, the transcription factor that this study focused on and see how it scored:
+
+```{r}
+da_motifs %>%
+  dplyr::filter(tf == "BACH2")
+```
+
+The `p_val_adj` for *BACH2* is not significant, which is not surprising. In the original study, the clearest *BACH2* signal came from a separate dataset of sorted CD4 T cells. Sorting gave the authors many more CD4 T cells to work with, so they could separate them into finer subtypes, such as tissue-resident memory (TRM) cells, and find the differences between them. Here, we are comparing all CD4 T cells together, so any differences within smaller subtypes are diluted.
+
+Regardless, we can plot the activity of a motif of interest on the UMAP and split the plot by HIV status:
+
+
+```{r}
+#| label: fig-chromvar_bach2
+#| fig-cap: chromVAR activity of the BACH2 motif on the WNN UMAP of CD4 T cells, split by HIV status.
+#| fig-width: 10
+#| fig-height: 5
+# Motif activity on the UMAP
+DefaultAssay(cd4) <- "chromvar"
+FeaturePlot(cd4,
+            features = motif_ids["BACH2"],
+            reduction = "umap_wnn",
+            split.by = "hiv_status",
+            min.cutoff = "q10",
+            max.cutoff = "q90",
+            order = TRUE)
+```
+
+```{r}
+VlnPlot(cd4, features = motif_ids["BACH2"], assay = "chromvar")
+```
+
+
+## Key takeaways
+
+scATAC-seq allows us to interrogate the epigenetics of conditions at a single-cell level. On its own, it allows us to identify differentially accesible regions of the genome that are the result of an experimental condition. Taken one step further, we can identify motifs and transcription factors as well. To get there, we must employ a variety of different algorithms and tools, from peak calling to NLP techniques for normalization. Paired together with the `RNA` and `ADT` assays, we get closer to a complete picture of what is happening to each cell.
+
+***
+
+[Back to Schedule](../schedule/schedule.qmd)

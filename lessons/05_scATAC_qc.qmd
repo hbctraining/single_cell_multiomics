@@ -69,7 +69,7 @@ After unzipping, check whether you have a nested `sc_multiomics/sc_multiomics` f
 
 ## What is scATAC-seq?
 
-ATAC-seq (**A**ssay for **T**ransposase-**A**ccessible **C**hromatin using sequencing) was first described by [Buenrostro et al. (2013)](https://www.nature.com/articles/nmeth.2688). Inside the nucleus, most DNA is tightly wrapped around nucleosomes, which makes it hard for proteins such as transcription factors to reach it (@fig-chromatin_schema). The regions that are left open, or **accessible**, are where much of gene regulation happens.
+ATAC-seq (**A**ssay for **T**ransposase-**A**ccessible **C**hromatin using sequencing) was first described by [Buenrostro et al. (2013)](https://www.nature.com/articles/nmeth.2688). Inside the nucleus, most DNA is tightly wrapped around nucleosomes, which makes it hard for proteins such as transcription factors to reach it (@fig-chromatin_schema). The regions that are left open, or **accessible**, are where much of gene regulation happens. [Single-cell ATAC-seq](https://www.nature.com/articles/nature14590) adds a cell barcode to each fragment, so that every fragment can be traced back to the nucleus it came from.
 
 ::: {#fig-atac_schematic .figure}
 ![](../img/05_atac_schematic.png){width=600}
@@ -78,17 +78,15 @@ Schematic of ATAC-seq protocol, with Tn5 transposes attaching to open chromatin 
 _Image source: [Grandi et al. (2022)](https://www.nature.com/articles/s41596-022-00692-9)_
 :::
 
-<!-- To find these regions, nuclei are exposed to the **Tn5 transposase**. Tn5 cuts DNA and inserts sequencing adapters at the same time, but it can only reach DNA that is not blocked by nucleosomes or other proteins. The DNA between two cut sites becomes a **fragment**, which is then amplified and sequenced (@fig-atac_schematic). When the fragments are aligned back to the genome, regions with many fragments show up as **peaks** of accessible chromatin.
+To find these open region, nuclei are exposed to the **Tn5 transposase**. This transposase is capable of cutting DNA and inserting sequencing adapator, but only regions of the DNA that is not blocked by nucleosomes or other factors. As a result, these cuts create **fragments** which correspond to the open regions that Tn5 is able to access. After amplification, we can sequence those fragments to find peaks of accessible chromatin.
 
+In the 10x Multiome and DOGMA-seq protocols, the ATAC fragments and the RNA from the same nucleus share a cell barcode, which is what allows us to link the two modalities. Some key differences from scRNA-seq to keep in mind:
 
-[Single-cell ATAC-seq](https://www.nature.com/articles/nature14590) adds a cell barcode to each fragment, so that every fragment can be traced back to the nucleus it came from. In the 10x Multiome and DOGMA-seq protocols, the ATAC fragments and the RNA from the same nucleus share a cell barcode, which is what allows us to link the two modalities.
-
-Some key differences from scRNA-seq to keep in mind:
-
-- **Features are genomic regions, not genes:** Instead of a count matrix of genes, we work with a count matrix of peaks, named by their location in the genome (`chromosome:start-end`). Peaks need to be linked to nearby genes before we can interpret them biologically.
+- **Features are genomic regions, not genes:** Instead of a count matrix of genes, we work with a count matrix of peaks, named by their location in the genome (`chromosome:start-end`).
 - **Very sparse data:** Each nucleus has only two copies of each chromosome, so a given region can be cut only a handful of times per cell. Most peaks have 0 counts in most cells, and non-zero counts are usually 1 or 2.
-- **The fragments file is the raw data:** Cell Ranger ARC records every fragment, along with its position and cell barcode, in a fragments file. Many of the quality control metrics in this lesson are calculated directly from it.
-- **Fragment sizes tell us about nucleosomes:** Fragments that fall between nucleosomes are short, while fragments that span one or more nucleosomes are longer. A healthy ATAC library shows this repeating pattern, which we will use as a quality control metric. -->
+- **The fragments file is the raw data:** Cell Ranger ARC records every fragment, along with its position and cell barcode, in a fragments file. 
+
+While many of the basic princples of scRNA workflow apply to scATAC, we will be utilizing different tools to account for the intricacies of this data.
 
 ## Getting set-up
 
