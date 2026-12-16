@@ -109,7 +109,6 @@ library(ensembldb)
 
 library(dplyr)
 library(ggpointdensity)
-library(qs2)
 library(tidyverse)
 
 # Set seed
@@ -244,12 +243,15 @@ head(gene_annotation)
 ```
 
 ```{r}
+#| label: annotation_load
+# Load the gene annotation we saved earlier (a GRanges object)
+gene_annotation <- readRDS("data/annotation.RDS")
+```
+
+```{r}
 #| label: tbl-annotation_preview
 #| tbl-cap: First several rows of the Ensembl 98 gene annotation (`GRanges`).
 #| echo: false
-# qs_save(gene_annotation, "data/annotation.qs")
-gene_annotation <- qs_read("data/annotation.qs")
-
 # Preview GRanges annotation objects
 head(gene_annotation) %>% as.data.frame() %>% knitr::kable()
 ```
