@@ -394,7 +394,7 @@ Scanning every peak for hundreds of motifs takes a long time to run. To save tim
 #| label: create_motifs
 #| echo: false
 # Run AddMotifs() once and save the motif object, so later renders can load it
-motifs_file <- "data/cd4_motifs.RDS"
+motifs_file <- "data/processed_seurat_objects/cd4_motifs.RDS"
 
 if (!file.exists(motifs_file)) {
   cd4_tmp <- AddMotifs(
@@ -409,7 +409,7 @@ if (!file.exists(motifs_file)) {
 ```{r}
 #| label: load_motifs
 # Load the motifs and add them to the MACS3_peaks assay
-motifs <- readRDS("data/cd4_motifs.RDS")
+motifs <- readRDS("data/processed_seurat_objects/cd4_motifs.RDS")
 Motifs(cd4) <- motifs
 ```
 
@@ -560,7 +560,7 @@ deviations <- computeDeviations(
 #| label: chromvar_cached
 #| echo: false
 # Run chromVAR once and save the deviations, then load them on later renders
-deviations_file <- "data/cd4_chromvar_deviations.RDS"
+deviations_file <- "data/processed_seurat_objects/cd4_chromvar_deviations.RDS"
 
 if (file.exists(deviations_file)) {
   deviations <- readRDS(deviations_file)

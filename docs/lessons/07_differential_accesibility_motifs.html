@@ -6010,7 +6010,7 @@ Loading the motifs
 </div>
 <div class="cell">
 <div class="sourceCode cell-code" id="cb18"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb18-1"><a href="#cb18-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Load the motifs and add them to the MACS3_peaks assay</span></span>
-<span id="cb18-2"><a href="#cb18-2" aria-hidden="true" tabindex="-1"></a>motifs <span class="ot">&lt;-</span> <span class="fu">readRDS</span>(<span class="st">&quot;data/cd4_motifs.RDS&quot;</span>)</span>
+<span id="cb18-2"><a href="#cb18-2" aria-hidden="true" tabindex="-1"></a>motifs <span class="ot">&lt;-</span> <span class="fu">readRDS</span>(<span class="st">&quot;data/processed_seurat_objects/cd4_motifs.RDS&quot;</span>)</span>
 <span id="cb18-3"><a href="#cb18-3" aria-hidden="true" tabindex="-1"></a><span class="fu">Motifs</span>(cd4) <span class="ot">&lt;-</span> motifs</span></code><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></pre></div>
 </div>
 </section>
@@ -6422,7 +6422,7 @@ Active assay: MACS3_peaks (121139 features, 90995 variable features)
 </div>
 </div>
 <p>The <code>p_val_adj</code> for <em>BACH2</em> is not significant, which is not surprising. In the original study, the clearest <em>BACH2</em> signal came from a separate dataset of sorted CD4 T cells. Sorting gave the authors many more CD4 T cells to work with, so they could separate them into finer subtypes, such as tissue-resident memory (TRM) cells, and find the differences between them. Here, we are comparing all CD4 T cells together, so any differences within smaller subtypes are diluted.</p>
-<p>Regardless, we can plot the activity of a motif of interest on the UMAP. , and split the plot by HIV status:</p>
+<p>Regardless, we can plot the activity of a motif of interest on the UMAP and split the plot by HIV status:</p>
 <div class="cell">
 <div class="sourceCode cell-code" id="cb33"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb33-1"><a href="#cb33-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Motif activity on the UMAP</span></span>
 <span id="cb33-2"><a href="#cb33-2" aria-hidden="true" tabindex="-1"></a><span class="fu">DefaultAssay</span>(cd4) <span class="ot">&lt;-</span> <span class="st">&quot;chromvar&quot;</span></span>
@@ -7315,7 +7315,7 @@ Figure 6: chromVAR activity of the BACH2 motif on the WNN UMAP of CD4 T cells, 
 <span id="cb35-428"><a href="#cb35-428" aria-hidden="true" tabindex="-1"></a><span class="co">#| label: create_motifs</span></span>
 <span id="cb35-429"><a href="#cb35-429" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
 <span id="cb35-430"><a href="#cb35-430" aria-hidden="true" tabindex="-1"></a><span class="co"># Run AddMotifs() once and save the motif object, so later renders can load it</span></span>
-<span id="cb35-431"><a href="#cb35-431" aria-hidden="true" tabindex="-1"></a>motifs_file <span class="ot">&lt;-</span> <span class="st">&quot;data/cd4_motifs.RDS&quot;</span></span>
+<span id="cb35-431"><a href="#cb35-431" aria-hidden="true" tabindex="-1"></a>motifs_file <span class="ot">&lt;-</span> <span class="st">&quot;data/processed_seurat_objects/cd4_motifs.RDS&quot;</span></span>
 <span id="cb35-432"><a href="#cb35-432" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb35-433"><a href="#cb35-433" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> (<span class="sc">!</span><span class="fu">file.exists</span>(motifs_file)) {</span>
 <span id="cb35-434"><a href="#cb35-434" aria-hidden="true" tabindex="-1"></a>  cd4_tmp <span class="ot">&lt;-</span> <span class="fu">AddMotifs</span>(</span>
@@ -7330,7 +7330,7 @@ Figure 6: chromVAR activity of the BACH2 motif on the WNN UMAP of CD4 T cells, 
 <span id="cb35-445"><a href="#cb35-445" aria-hidden="true" tabindex="-1"></a><span class="in">```{r}</span></span>
 <span id="cb35-446"><a href="#cb35-446" aria-hidden="true" tabindex="-1"></a><span class="co">#| label: load_motifs</span></span>
 <span id="cb35-447"><a href="#cb35-447" aria-hidden="true" tabindex="-1"></a><span class="co"># Load the motifs and add them to the MACS3_peaks assay</span></span>
-<span id="cb35-448"><a href="#cb35-448" aria-hidden="true" tabindex="-1"></a>motifs <span class="ot">&lt;-</span> <span class="fu">readRDS</span>(<span class="st">&quot;data/cd4_motifs.RDS&quot;</span>)</span>
+<span id="cb35-448"><a href="#cb35-448" aria-hidden="true" tabindex="-1"></a>motifs <span class="ot">&lt;-</span> <span class="fu">readRDS</span>(<span class="st">&quot;data/processed_seurat_objects/cd4_motifs.RDS&quot;</span>)</span>
 <span id="cb35-449"><a href="#cb35-449" aria-hidden="true" tabindex="-1"></a><span class="fu">Motifs</span>(cd4) <span class="ot">&lt;-</span> motifs</span>
 <span id="cb35-450"><a href="#cb35-450" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
 <span id="cb35-451"><a href="#cb35-451" aria-hidden="true" tabindex="-1"></a></span>
@@ -7481,7 +7481,7 @@ Figure 6: chromVAR activity of the BACH2 motif on the WNN UMAP of CD4 T cells, 
 <span id="cb35-612"><a href="#cb35-612" aria-hidden="true" tabindex="-1"></a><span class="co">#| label: chromvar_cached</span></span>
 <span id="cb35-613"><a href="#cb35-613" aria-hidden="true" tabindex="-1"></a><span class="co">#| echo: false</span></span>
 <span id="cb35-614"><a href="#cb35-614" aria-hidden="true" tabindex="-1"></a><span class="co"># Run chromVAR once and save the deviations, then load them on later renders</span></span>
-<span id="cb35-615"><a href="#cb35-615" aria-hidden="true" tabindex="-1"></a>deviations_file <span class="ot">&lt;-</span> <span class="st">&quot;data/cd4_chromvar_deviations.RDS&quot;</span></span>
+<span id="cb35-615"><a href="#cb35-615" aria-hidden="true" tabindex="-1"></a>deviations_file <span class="ot">&lt;-</span> <span class="st">&quot;data/processed_seurat_objects/cd4_chromvar_deviations.RDS&quot;</span></span>
 <span id="cb35-616"><a href="#cb35-616" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb35-617"><a href="#cb35-617" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> (<span class="fu">file.exists</span>(deviations_file)) {</span>
 <span id="cb35-618"><a href="#cb35-618" aria-hidden="true" tabindex="-1"></a>  deviations <span class="ot">&lt;-</span> <span class="fu">readRDS</span>(deviations_file)</span>
