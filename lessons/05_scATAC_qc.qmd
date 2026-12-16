@@ -1,0 +1,692 @@
+---
+title: "scATAC-seq Quality Control"
+description: |
+  Loads the ATAC peak counts and fragments file for one sample, explains what a fragments file contains, and builds a Signac ChromatinAssay with a gene annotation. Uses depth, TSS enrichment, nucleosome signal, and the fraction of insertions in promoters to decide which barcodes are high quality ATAC cells.
+author:
+  - Noor Sohail
+date: "2026-12-09"
+categories:
+  - ATAC
+  - Quality control
+  - Signac
+keywords:
+  - fragments file
+  - TSS enrichment
+  - nucleosome signal
+  - ChromatinAssay
+license: "CC-BY-4.0"
+editor_options:
+  markdown:
+    wrap: 72
+---
+
+```{r}
+#| label: load_libraries_data
+#| echo: false
+# Load libraries and data
+
+```
+
+Approximate time: 60 minutes
+
+## Learning objectives
+
+In this lesson, we will:
+
+- Load ATAC peak counts into a Seurat object with Signac
+- Describe the information stored in a fragments file
+- Add a gene annotation so that peaks can be linked to genes
+- Evaluate barcode quality using sequencing depth, TSS enrichment, nucleosome signal, and the fraction of insertions in promoters
+- Filter out low quality barcodes
+
+## Overview of lesson
+
+In the previous part of this workshop, we focused on the RNA and protein expression of the DOGMA-seq experiment for study on HIV in the gut. This lesson turns our attention to the third modality - **chromatin accessibility**. This scATAC-seq modality provides information about which regions of the DNA are open and not wound around nucleosomes.
+
+::: {#fig-chromatin_schema .figure}
+![](../img/chromatin_schema.png){width=500}
+
+Packaging of DNA into chromatin. DNA is wound around histone proteins to form nucleosomes ("beads on a string"), which are further compacted into chromatin fibers and, ultimately, chromosomes.<br>
+_Image source: [National Human Genome Research Institute (NHGRI)](https://www.qeios.com/read/011534)_
+:::
+
+Open chromatin regions tend to contain regulatory elements, such as promoters and enhancers. This assays stores information about genomic coordinates (open regions) rather than gene/protein expression. As a result, ATAC data requires different workflows from the standard scRNA-seq pipelines.
+
+## Downloading the data
+
+If you have not already, be sure to download the dataset so that you can access the files used in this analysis. The data can be downloaded from [**this link**](https://www.dropbox.com/scl/fo/79zkupvrf5kayqc6do6wm/AHxWZglO35EBODqKAcjEnao?rlkey=qqhm3kcmgve5v1olom4zr00ej&st=d98pad13&dl=1).
+
+The dataset is downloaded as a single zipped folder. To get it ready for the workshop:
+
+1. Locate the downloaded `.zip` file (usually in your `Downloads` folder).
+2. Unzip the file by double-clicking on it. This creates a folder called `sc_multiomics`.
+3. Move the `sc_multiomics` folder to your `Desktop`, so that it is easy to find throughout the workshop.
+
+::: callout-important
+# Note for Windows OS users
+After unzipping, check whether you have a nested `sc_multiomics/sc_multiomics` folder. If so, move everything from the inner folder up into the outer one, then delete the empty inner folder.
+:::
+
+## What is scATAC-seq?
+
+ATAC-seq (**A**ssay for **T**ransposase-**A**ccessible **C**hromatin using sequencing) was first described by [Buenrostro et al. (2013)](https://www.nature.com/articles/nmeth.2688). Inside the nucleus, most DNA is tightly wrapped around nucleosomes, which makes it hard for proteins such as transcription factors to reach it (@fig-chromatin_schema). The regions that are left open, or **accessible**, are where much of gene regulation happens.
+
+::: {#fig-atac_schematic .figure}
+![](../img/05_atac_schematic.png){width=600}
+
+Schematic of ATAC-seq protocol, with Tn5 transposes attaching to open chromatin regions, which are then amplified before sequencing to identify peaks.<br>
+_Image source: [Grandi et al. (2022)](https://www.nature.com/articles/s41596-022-00692-9)_
+:::
+
+<!-- To find these regions, nuclei are exposed to the **Tn5 transposase**. Tn5 cuts DNA and inserts sequencing adapters at the same time, but it can only reach DNA that is not blocked by nucleosomes or other proteins. The DNA between two cut sites becomes a **fragment**, which is then amplified and sequenced (@fig-atac_schematic). When the fragments are aligned back to the genome, regions with many fragments show up as **peaks** of accessible chromatin.
+
+
+[Single-cell ATAC-seq](https://www.nature.com/articles/nature14590) adds a cell barcode to each fragment, so that every fragment can be traced back to the nucleus it came from. In the 10x Multiome and DOGMA-seq protocols, the ATAC fragments and the RNA from the same nucleus share a cell barcode, which is what allows us to link the two modalities.
+
+Some key differences from scRNA-seq to keep in mind:
+
+- **Features are genomic regions, not genes:** Instead of a count matrix of genes, we work with a count matrix of peaks, named by their location in the genome (`chromosome:start-end`). Peaks need to be linked to nearby genes before we can interpret them biologically.
+- **Very sparse data:** Each nucleus has only two copies of each chromosome, so a given region can be cut only a handful of times per cell. Most peaks have 0 counts in most cells, and non-zero counts are usually 1 or 2.
+- **The fragments file is the raw data:** Cell Ranger ARC records every fragment, along with its position and cell barcode, in a fragments file. Many of the quality control metrics in this lesson are calculated directly from it.
+- **Fragment sizes tell us about nucleosomes:** Fragments that fall between nucleosomes are short, while fragments that span one or more nucleosomes are longer. A healthy ATAC library shows this repeating pattern, which we will use as a quality control metric. -->
+
+## Getting set-up
+
+Just like for Day 1, we start a new script for this section. Save the Rscript as `02_atac.R` in your main folder. We will be making extensive use of the package [Signac](https://stuartlab.org/signac/), which interfaces with the Seurat package to incorporate chromatin information.
+
+```{r}
+#| label: header_libraries
+# scATAC-seq quality control
+# Single-cell multiomics modules
+# Author: Harvard Chan Bioinformatics Core
+# Created: December 2026
+
+# Load libraries
+library(Seurat)
+library(Signac)
+library(GenomeInfoDb)
+library(GenomicRanges)
+library(AnnotationHub)
+library(ensembldb)
+
+library(dplyr)
+library(ggpointdensity)
+library(qs2)
+library(tidyverse)
+
+# Set seed
+set.seed(123456789L)
+# Run off scientific notation in figures
+options(scipen = 999)
+```
+
+To keep things simple, we will start with the same sample we used in the demultiplexing lesson, `PT1`.
+
+```{r}
+#| label: set_sample
+# Sample of interest
+sample <- "PT1"
+```
+
+## Creating ATAC Seurat object
+
+At this point, it may seem straightforward to create an `Assay` out of our ATAC counts like we did for protein and RNA expression. However, best practice uses the package [Signac](https://stuartlab.org/signac/) with the function `CreateChromatinAssay()`. The inputs needed include the following parameters:
+
+1. `counts` = chromatin accessibility matrix
+2. `fragments` = path to the fragments file for the dataset
+3. `annotation` = table of genomic information about the genes in the species genome
+
+We will go step by step on where each of these inputs come from.
+
+### scATAC counts matrix
+
+The multiome output of Cell Ranger ARC has the same structure as the RNA and protein output we used before, but instead of `Antibody Capture`, it contains a matrix of **peaks**. Each row of this matrix is a region of the genome where many reads were found, called by the peak calling method in Cell Ranger. Each value is the number of reads that fall in that peak in that barcode. We load it with `Read10X()`, just like before.
+
+```{r}
+#| label: load_atac_counts
+# Load counts
+counts <- Read10X(file.path("data", sample, "ATAC"))
+names(counts)
+```
+
+We can see that this folder has both the "Gene Expression" and the "Peaks" matrices. We are only interested in the peaks for this lesson. Peaks are named by their location in the genome as `chromosome:start-end`. When we look athe rownames (`Features()`) of our matrix, we can see this schema.
+
+```{r}
+#| label: get_peaks
+# Peak by barcode count matrix
+counts_atac <- counts[["Peaks"]]
+counts_atac %>% rownames() %>% head()
+```
+
+Next we can assess how many cells and features we have in our dataset with the `dim()` funciton
+
+```{r}
+#| label: dim_counts_atac
+dim(counts_atac)
+```
+
+Once again, we are starting from the raw data with `r ncol(counts_atac)` cells, meaning that there are many low-quality cells that we must filter on in the next sections.
+
+### The fragments file
+
+CellRanger ARC outputs a file called `atac_fragments.tsv`. This large file contains the information for every tn5-cut DNA fragment that mapped to the reference genome in our dataset. It is a BED-like file with the following columns of information:
+
+| Column | What it is |
+|--|----------|
+| `chr` | Chromosome or contig the fragment maps to in reference-genome (GRCh38) naming. |
+| `start` | Start of the fragment, **0-based** (BED convention). This is where Tn5 cut, already shifted +4 bp for the Tn5 insertion offset. |
+| `end` | End of the fragment, **0-based, exclusive**, shifted −5 bp. Fragment length = `end - start`. Lengths show the nucleosome pattern: about 50–150 bp nucleosome-free, about 200 bp for one nucleosome, about 400 bp for two. |
+| `barcode` | Cell barcode, e.g. `AAACAGCCAAACAACA-1`. Cell Ranger ARC uses the **gene-expression** version of the barcode here, so it matches the RNA matrix columns. |
+| `count` | How many read pairs supported this exact fragment (same chromosome, start, end and barcode). PCR duplicates are collapsed into one row, so values above 1 are duplicates. Most analyses count each fragment once. |
+
+This fragments file includes the underlying information used for the ATAC peak calling method. This file is quite large due to the amount of information stored, so we will preview the first 10 lines of the file to better understand the data.
+
+```{r}
+#| label: path_fragments
+#| eval: false
+# Path to the fragments file
+path_fragments <- file.path("data", sample, "ATAC", "atac_fragments.tsv.gz")
+
+# Load only the first several lines of an ATAC file
+df_frag_example <- read_tsv(path_fragments, n_max = 10,
+                            col_names = FALSE, comment = "#")
+colnames(df_frag_example) <- c("chr", "start", "end", "barcode", "count")
+head(df_frag_example)
+```
+
+```{r}
+#| label: tbl-path_fragments
+#| tbl-cap: First several rows of the ATAC fragments file.
+#| echo: false
+# Path to the fragments file
+path_fragments <- file.path("data", sample, "ATAC", "atac_fragments.tsv.gz")
+
+# Load only the first several lines of an ATAC file
+df_frag_example <- read_tsv(path_fragments, n_max = 10,
+                            col_names = FALSE, comment = "#")
+colnames(df_frag_example) <- c("chr", "start", "end", "barcode", "count")
+head(df_frag_example) %>% knitr::kable()
+```
+
+::: {.callout-note collapse=true}
+# `comment = "#"`
+
+Within the fragments file, a lot of metadata is stored at the top of the file. This includes the version of CellRanger ARC used and the names of unique chromosomes. When we loaded this file in for a quick peek at the file, we omitted these so we could see the actual data stored in the file.
+:::
+
+The `counts_atac` matrix that we loaded into our R session is a **summarization** of the fragments file. It identifies where there is overlap in peaks after pooling cells together. Peaks with no overlap are filtered out. 
+
+### Annotating the genome
+
+Now that we have our fragments file and peak matrix, we can move on to the next step which is the annotation. Essentially, the aim is know which chromosomal base pair location each gene in the dataset is. It is similar in concept to a reference genome GTF file. This step is curcial because the peaks in our data are going to appear as `chromosome:base pair` locations. Adding this annotation to our Seurat object will allow us to see if there is a gene nearby to the peak.
+
+This dataset is **human** so we will be accessing the lastest vesrion of the reference genome, which is version 98 in Ensembl, through `AnnotationHub`:
+
+```{r}
+#| label: annotationhub_query
+#| eval: false
+# Connect to AnnotationHub
+ah <- AnnotationHub()
+
+# Search for the Ensembl 98 EnsDb for Homo sapiens on AnnotationHub
+query(ah, "EnsDb.Hsapiens.v98")
+```
+
+After querying, we can see that we want to load `"AH75011"` from our `ah` AnnotationHub object. This step may take a few minutes to run the first time as it loads the underlying information for the entire human genome. To save time, we have already done this for you and saved the result.
+
+```{r}
+#| label: annotation_retrieve
+#| eval: false
+# Retrieve the record and get gene annotations for human
+ensdb_v98 <- ah[["AH75011"]]
+gene_annotation <- GetGRangesFromEnsDb(ensdb = ensdb_v98)
+
+# Preview GRanges annotation objects
+head(gene_annotation)
+```
+
+```{r}
+#| label: tbl-annotation_preview
+#| tbl-cap: First several rows of the Ensembl 98 gene annotation (`GRanges`).
+#| echo: false
+# qs_save(gene_annotation, "data/annotation.qs")
+gene_annotation <- qs_read("data/annotation.qs")
+
+# Preview GRanges annotation objects
+head(gene_annotation) %>% as.data.frame() %>% knitr::kable()
+```
+
+The class of `gene_annotation` is a `GRanges`, which is an efficient way of storing genomic information that allows us to quickly search through it. Each row is a gene, transcript, or exon with its location in the genome.
+
+The names of the chromosomes in the annotation need to **exactly match** the names used in our peaks and fragments. If they do not, Signac will not be able to connect the annotation to our data. We can compare the labels used in the annotation and our data quickly:
+
+```{r}
+#| label: check_chr_names
+# Chromosome names in the annotation
+seqlevels(gene_annotation) %>% head()
+
+# Chromosome names in the peaks
+rownames(counts_atac) %>% head()
+```
+
+The annotation uses the Ensembl chromosomal naming conventions (`1`, `2`, ..., `MT`), while our peaks use `chr1`, `chr2`, ..., `chrM`. We convert the annotation to the style used by UCSC and note which genome build we are using for reproducibility purposes.
+
+```{r}
+#| label: annotation_style
+# Match the chromosome names of the peaks
+seqlevelsStyle(gene_annotation) <- "UCSC"
+genome(gene_annotation) <- "hg38"
+
+seqlevels(gene_annotation) %>% head()
+```
+
+
+### Creating Seurat ATAC object
+
+Now that we have all pieces of information, we can create our chromatin assay with `CreateChromatinAssay()`. By setting `sep = c(":", "-")`, we tell Signac that our peak names are written as `chromosome:start-end`, so it can turn them into `GRanges`.
+
+```{r}
+#| label: create_chromatin_assay
+# Create the ATAC assay
+chrom_assay <- CreateChromatinAssay(
+  counts = counts_atac,
+  sep = c(":", "-"),
+  fragments = path_fragments,
+  annotation = gene_annotation)
+
+chrom_assay
+```
+
+We then use this assay to initialize a Seurat object, the same way that we used the RNA counts earlier.
+
+```{r}
+#| label: create_seurat_atac
+# Create a Seurat object with the ATAC assay
+seurat_atac <- CreateSeuratObject(
+  counts = chrom_assay,
+  assay = "ATAC",
+  project = sample)
+
+seurat_atac
+```
+
+::: callout-note
+# Adding ATAC to a multiomics object
+
+In a full multiomics object, we would add this assay to the object that already contains our RNA and protein with `seurat[["ATAC"]] <- chrom_assay`. We keep the ATAC on its own here so that we can focus on this modality.
+:::
+
+Now we can see that we have a Seurat object with `r ncol(seurat_atac)` barcodes and `r nrow(seurat_atac)` peaks in the `ATAC` assay. Since we have a `ChromatinAssay`, we can also see where the peaks are located:
+
+```{r}
+#| label: granges_peaks
+#| eval: false
+# Location of the first several peaks
+granges(seurat_atac) %>% head()
+```
+
+```{r}
+#| label: tbl-granges_peaks
+#| tbl-cap: Genomic locations of the first several peaks.
+#| echo: false
+# Location of the first several peaks
+granges(seurat_atac) %>% 
+  head() %>% 
+  as.data.frame() %>% 
+  knitr::kable()
+```
+
+## Quality control
+
+We know that we loaded in the full, raw counts data, meaning that there are many low-quality cells that are still in our dataset. In this next step, we will use a variety of ATAC-based quality metrics to differentiate between empty/dying cells and real cells. This will make the real biology stand out, no longer muddled by noise. 
+
+With our dataset connected to the fragments file, we can calculate the quality control metrics from the fragments themselves with the Signac function `ATACqc()`.
+
+::: callout-note
+# fragtk
+
+The `ATACqc()` function requires the installation of a tool called [fragtk](https://github.com/stuart-lab/fragtk). This is not an R-based installation and requires command-line installation which is beyond the scope of this workshop. Therefore, we have already run `ATACqc()` on this dataset and stored the output as `atacqc_metrics.csv` inside the `data/` folder.
+
+The code that we used to generate this file is shown below if you would like to run it yourself.
+
+```{r}
+#| label: atacqc_code
+#| eval: false
+## DO NOT RUN
+# Only calculate metrics for barcodes with at least 1,000 fragments
+df_barcodes <- read_csv(file.path("data", sample, "ATAC", "per_barcode_metrics.csv.gz"))
+barcodes_keep <- df_barcodes %>%
+  dplyr::filter(atac_fragments >= 1000) %>%
+  pull(barcode)
+seurat_atac <- seurat_atac[, colnames(seurat_atac) %in% barcodes_keep]
+
+# Calculate ATAC quality control metrics (requires fragtk)
+seurat_atac <- ATACqc(seurat_atac)
+
+# Save the metrics for every barcode
+df_qc <- seurat_atac@meta.data %>%
+  select(-any_of(c("orig.ident", "nCount_ATAC", "nFeature_ATAC"))) %>%
+  rownames_to_column("barcode")
+write_csv(df_qc, file.path("data", sample, "ATAC", "atacqc_metrics.csv"))
+```
+
+
+:::
+
+Calculating these metrics requires reading through the entire fragments file for every barcode, so to save time we only calculated them for barcodes with at least 1,000 fragments. The vast majority of the `r ncol(seurat_atac)` barcodes in the raw matrix are empty droplets with only a handful of fragments, so they can be dropped without losing any real cells.
+
+We load the metrics, keep only the barcodes that are in the file, and add the metrics to our Seurat object as new columns of metadata with `AddMetaData()`. Because the barcodes are set as the rownames, `AddMetaData()` will automatically match the two pieces of information based upon a shared cell barcode.
+
+```{r}
+#| label: add_atacqc
+# Load the QC metrics, using the barcodes as rownames
+df_qc <- read_csv(file.path("data", sample, "ATAC", "atacqc_metrics.csv")) %>%
+  column_to_rownames("barcode")
+
+# Keep only the barcodes that we have metrics for
+seurat_atac <- seurat_atac[, rownames(df_qc)]
+
+# Add the metrics to the metadata of the object
+seurat_atac <- AddMetaData(seurat_atac, metadata = df_qc)
+```
+
+Each metric is now stored in the metadata of the object. Let's take a look at the columns that were added:
+
+```{r}
+#| label: atacqc_metadata
+# Metadata columns
+colnames(seurat_atac@meta.data)
+```
+
+We are going to focus on the following metrics. The first, `nCount_ATAC`, was added when we created the Seurat object, and the others come from `ATACqc()`:
+
+| Metric | What it tells us |
+|--------|------------------|
+| `nCount_ATAC` | Sequencing depth: the number of counts in peaks for the barcode |
+| `total_fragments` | The number of fragments found in the barcode, including those outside of peaks |
+| `TSS_enrichment` | Signal to noise: how much more signal there is at the start of genes than the DNA surrounding it |
+| `Nucleosome_signal` | Fragment lengths: the ratio of fragments wrapped around one nucleosome to nucleosome-free fragments |
+| `FIP` | Fraction of insertions in promoters |
+
+### Sequencing depth
+
+The sequencing depth, or `nCount_ATAC`, is the total number of counts that fall within peaks for each barcode. It will help us identify which cells are empty droplets. Values near zero are not real cells and will not help with our interpretation of our data. To remove these low-quality cells from our dataset, we need to pick a cut-off value. We can start by looking at the quantiles of `nCount_ATAC`.
+
+```{r}
+#| label: count_quantiles
+summary(seurat_atac$nCount_ATAC)
+```
+
+Now that we know the general ranger of values for `nCount_ATAC`, we can visualze the distribution of values as a density plot. Notice that this is a bimodal figure with the first peak representing low quality cells which are separated by high-quality cells 
+
+```{r}
+#| label: fig-density_depth
+#| fig-cap: Number of ATAC counts per barcode.
+#| fig-width: 6
+#| fig-height: 3.5
+# Depth of each barcode
+ggplot(seurat_atac@meta.data) +
+  geom_density(aes(x = nCount_ATAC), 
+                   fill = "cornflowerblue") +
+  scale_x_log10() +
+  geom_vline(xintercept = 1000) +
+  theme_bw()
+```
+
+::: callout-important
+# Paper filtration metrics
+
+In the methods section of the [paper](https://www.cell.com/immunity/fulltext/S1074-7613(25)00331-0), the authors used a cut-off between 350 and 20,000 counts for their analysis. 
+
+```{r}
+#| label: fig-density_depth_cutoffs
+#| fig-cap: Number of ATAC counts per barcode.
+#| fig-width: 6
+#| fig-height: 3.5
+# Depth of each barcode
+ggplot(seurat_atac@meta.data) +
+  geom_density(aes(x = nCount_ATAC), 
+                   fill = "cornflowerblue") +
+  scale_x_log10() +
+  geom_vline(xintercept = c(350, 20000)) +
+  theme_bw()
+```
+
+This value was likely identified when all the samples were loaded together. **This is why applying sample specific filtration metrics** can improve results.
+
+:::
+
+`ATACqc()` also gives us `total_fragments`, the number of fragments found in each barcode. This is not the same as `nCount_ATAC`, as it includes all of the fragments, even the ones outside of peaks. The paper used a filtration value of `total_fragments > 200`, but as we can see in this **sample PT1**, all the cells are above this threshold.
+
+```{r}
+#| label: fig-density_fragments
+#| fig-cap: Number of fragments per barcode.
+#| fig-width: 6
+#| fig-height: 3.5
+# Fragments of each barcode
+ggplot(seurat_atac@meta.data) +
+  geom_density(aes(x = total_fragments), 
+                   fill = "cornflowerblue") +
+  scale_x_log10() +
+  theme_bw()
+```
+
+### TSS enrichment
+
+::: {#fig-tss .figure}
+![](../img/tss.png){width=600}
+
+Location of the transcription start site (TSS) within a gene.<br>
+_Image source: [Genetic Information](https://geneticeducation.co.in/what-is-the-transcription-start-site-how-to-find-it/#google_vignette)_
+:::
+
+A **transcription start site (TSS)** is the position on the DNA where transcripion starts. Upstream of the TSS lies the promoter region, where transcription factors and RNA polymerase bind to switch the gene on. To allow for transcription, this region tends to be more accessible than the rest of the genome. As a result, it is common for fragments to come from this region in an ATAC-seq experiment.
+
+To quanity the number of fragments that come from the TSS, we compute a **TSS enrichment score**. This [enrichment score](https://www.encodeproject.org/data-standards/terms/) is calculated by counting the number of fragments within a 2,000 bp radius of a start site. We know where these TSS are from the annotation we provided earlier. The edges of this window are far from the TSS and used to identify an average background signal. We then take the ratio between fragments at the TSS to the background signal. A score of 1 indicates that there are an equal level of fragments in the background and transcription site regions. This is not the characteristic we would associate with a healthy cell, as there should be more fragments at the transcription site than in the background.
+
+The line marks the cut-off we will use to filter the data with a TSS enrichment score greater than 2.
+
+```{r}
+#| label: fig-vln_tss
+#| fig-cap: TSS enrichment per barcode.
+#| fig-width: 4
+#| fig-height: 3.5
+# TSS enrichment of each barcode
+ggplot(seurat_atac@meta.data) +
+  geom_violin(aes(x = orig.ident, y = TSS_enrichment), 
+              fill = "cornflowerblue") +
+  geom_hline(yintercept = 2) +
+  theme_bw() +
+  labs(x = NULL, y = "TSS enrichment")
+```
+
+### Fragment length and nucleosome signal
+
+The length of each fragment provides information about how how many nucleosomes the DNA is wrapped around. Shorter fragment lengths, less than 147 bp, indicates a nucleosome-free region. Longer fragments, typically multiples of ~200 bp, inidicate the presence of one or more nucleosomes. In high quality data, we would expect to see peaks that correspond with the number of nucleosomes.
+
+As each cell contains multiple fragments, we can summarize this information with the **nucleosome signal**. This is the ratio of nucleosome to nuclesome-free fragments. When this value is _high_, this typically indicates many short fragments whcich can be an indication of low quality.
+
+To visualize the fragment length distribution, we group the barcodes by their nucleosome signal (`NS`) and plot the fragment length histogram for each group. We call barcodes with a nucleosome signal above 2 as having a high signal.
+
+```{r}
+#| label: fragment_histogram_code
+#| eval: false
+# Group barcodes by nucleosome signal
+seurat_atac$nucleosome_group <- ifelse(seurat_atac$Nucleosome_signal > 4,
+                                       "NS > 4", "NS < 4")
+
+# Fragment length histogram
+FragmentHistogram(seurat_atac,
+                  group.by = "nucleosome_group")
+```
+
+```{r}
+#| label: fig-fragment_histogram
+#| fig-cap: Fragment length distribution of barcodes with a high and low nucleosome signal.
+#| fig-width: 8
+#| fig-height: 4
+#| echo: false
+# Group barcodes by nucleosome signal
+seurat_atac$nucleosome_group <- ifelse(seurat_atac$Nucleosome_signal > 4,
+                                       "NS > 4", "NS < 4")
+
+# Fragment length histogram
+p_frag <- FragmentHistogram(seurat_atac,
+                            group.by = "nucleosome_group")
+
+# Find the height of each peak in each panel from the histogram bins
+built <- ggplot_build(p_frag)
+bins <- built$data[[1]] %>%
+  dplyr::select(-group) %>%
+  left_join(built$layout$layout %>% dplyr::select(PANEL, group),
+            by = "PANEL")
+
+# Approximate fragment length range of each peak
+peak_windows <- data.frame(label = c("Nucleosome-free", "Mono-nucleosome", "Di-nucleosome"),
+                           start = c(0, 170, 350),
+                           end   = c(120, 260, 450))
+
+# Highest bin within each window, per panel
+peaks <- lapply(seq_len(nrow(peak_windows)), function(i) {
+  bins %>%
+    filter(x >= peak_windows$start[i], x <= peak_windows$end[i]) %>%
+    group_by(group) %>%
+    slice_max(count, n = 1, with_ties = FALSE) %>%
+    ungroup() %>%
+    mutate(label = peak_windows$label[i])
+}) %>%
+  bind_rows() %>%
+  group_by(group) %>%
+  # Arrow length scales with the height of each panel
+  mutate(offset = 0.15 * max(count),
+         arrow_start = count + offset,
+         arrow_end = count + 0.1 * offset) %>%
+  ungroup() %>%
+  # Only label the high quality (low nucleosome signal) panel
+  filter(group == "NS < 4")
+
+# Add arrows and labels above each peak
+p_frag +
+  geom_segment(data = peaks,
+               aes(x = x, xend = x, y = arrow_start, yend = arrow_end),
+               arrow = arrow(length = unit(0.15, "cm")),
+               inherit.aes = FALSE) +
+  geom_text(data = peaks,
+            aes(x = x, y = arrow_start, label = label),
+            vjust = -0.4, hjust = 0.1, size = 3,
+            inherit.aes = FALSE)
+```
+
+We can see the pattern described above: a large peak of short, nucleosome-free fragments, followed by smaller peaks at about 200 bp and 400 bp for one and two nucleosomes.
+
+<!-- ### Fraction of insertions in promoters
+
+Promoters are some of the most accessible regions of the genome, so in a good cell we expect a large share of the Tn5 insertions to fall in them. This is the `FIP` metric. Low values (<15-20%) often point to low quality cells or other technical artifacts.
+
+```{r}
+#| label: fig-vln_fip
+#| fig-cap: Fraction of insertions in promoters per barcode.
+#| fig-width: 4
+#| fig-height: 5
+# Fraction of insertions in promoters
+ggplot(seurat_atac@meta.data) +
+  geom_violin(aes(x = orig.ident, y = FIP), fill = "grey80") +
+  theme_bw() +
+  labs(x = NULL, y = "Fraction of insertions in promoters")
+```
+
+::: callout-note
+# FIP vs FRiP
+
+You may also see a metric called FRiP, the fraction of reads in peaks. This is a similar idea, but it depends on which peaks were called. FIP only depends on the gene annotation, which makes it easier to compare between datasets.
+::: -->
+
+<!-- ### Comparing metrics
+
+Since a good cell needs to look good in all of these metrics at once, it is helpful to look at how they relate to each other. We can plot the sequencing depth against the TSS enrichment for each barcode. We expect good cells to have a good amount of depth as well as high TSS enrichment.
+
+```{r}
+#| label: fig-density_scatter
+#| fig-cap: Sequencing depth versus TSS enrichment for each barcode.
+#| fig-width: 7
+#| fig-height: 5
+# Depth vs TSS enrichment
+ggplot(seurat_atac@meta.data) +
+  geom_pointdensity(aes(x = nCount_ATAC, y = TSS_enrichment)) +
+  geom_vline(xintercept = c(350, 20000)) +
+  geom_hline(yintercept = 2) +
+  scale_x_log10() +
+  scale_color_viridis_c() +
+  theme_bw() +
+  labs(x = "ATAC counts per barcode (log10)", y = "TSS enrichment")
+```
+
+Barcodes in the bottom left corner have both low depth and low enrichment, and are most likely empty droplets or damaged nuclei. We can also see that a very high depth does not necessarily mean a higher TSS enrichment. The same can be done with any pair of metrics, and we can compare all of them on a single plot:
+
+```{r}
+#| label: fig-vln_qc
+#| fig-cap: ATAC quality control metrics per barcode.
+#| fig-width: 14
+#| fig-height: 5
+# Violin plots of all QC metrics
+seurat_atac@meta.data %>%
+  dplyr::select(orig.ident, nCount_ATAC, total_fragments, TSS_enrichment, Nucleosome_signal, FIP) %>%
+  pivot_longer(-orig.ident, names_to = "metric", values_to = "value") %>%
+  ggplot() +
+  geom_violin(aes(x = orig.ident, y = value), fill = "grey80") +
+  facet_wrap(~ metric, scales = "free_y", ncol = 5) +
+  theme_bw() +
+  labs(x = NULL, y = NULL)
+``` 
+-->
+
+## Filtering cells
+
+Now that we have a better understanding of what defines a high quality cells, we can now filter out cells that do not meet these thresholds. Ideally you would like to assess these metrics for every sample and adjust the thresholds accordingly. For our dataset, we will be using the values used by the original authors of the paper:
+
+| Metric | Threshold |
+|--------|-----------|
+| `nCount_ATAC` | between 350 and 20,000 |
+| `total_fragments` | greater than 200 |
+| `TSS_enrichment` | greater than 2 |
+| `Nucleosome_signal` | less than 1 |
+
+```{r}
+#| label: filter_cells
+# Keep high quality cells
+seurat_atac_filt <- subset(
+  seurat_atac,
+  subset = nCount_ATAC > 350 &
+    nCount_ATAC < 20000 &
+    total_fragments > 200 &
+    TSS_enrichment > 2 &
+    Nucleosome_signal < 1)
+
+seurat_atac_filt
+```
+
+We started with `r ncol(seurat_atac)` barcodes and kept `r ncol(seurat_atac_filt)` after filtering, which are the barcodes that we consider to be our high quality cells.
+
+::: callout-tip
+# Filtering across modalities
+
+With a multiome experiment, we have access to more information than just the ATAC quality metrics. We also have the values associated with the RNA that can help us [define what a high quality cells](https://hbctraining.github.io/Intro-to-scRNAseq/lessons/05_quality_control.html) is. A cell with poor metrics in the RNA will also likely appear as a low-quality cell in the ATAC analysis.
+
+:::
+
+## Moving to the full dataset
+
+In this lesson, we focused on a single sample to understand each metric. For the rest of the workshop, we will be using the data from **all** of the samples, which have been processed in the same way. In the next lesson, we will load this dataset in and continue with the normalization and dimensionality reduction of the ATAC data.
+
+```{r}
+#| label: load_seurat_full
+# Load Seurat object with RNA, ADT, and ATAC
+seurat <- readRDS("data/processed_seurat_objects/seurat_atac_qc.RDS")
+seurat
+```
+
+***
+
+[Next Lesson >>](06_scATAC_cluster_wnn.qmd)
+
+[Back to Schedule](../schedule/schedule.qmd)
